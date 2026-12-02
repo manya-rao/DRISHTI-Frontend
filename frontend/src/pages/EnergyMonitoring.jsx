@@ -11,51 +11,40 @@ import {
   Tooltip,
 } from "recharts";
 
-import { classrooms, energyReadings } from "../data/mockData";
+import { useApiQuery } from "../data/api";
+
+function equipmentStatus(value) {
+  if (value === true) return { label: "On", style: "occupied" };
+  if (value === false) return { label: "Off", style: "empty" };
+  return { label: "Unknown", style: "unknown" };
+}
 
 export default function EnergyMonitoring() {
   const [selectedClassroom, setSelectedClassroom] = useState("all");
+  const classroomQuery = useApiQuery("/api/classrooms");
+  const readingPath = selectedClassroom === "all"
+    ? "/api/energy"
+    : `/api/energy?classroomId=${encodeURIComponent(selectedClassroom)}`;
+  const readingsQuery = useApiQuery(readingPath);
 
-  const filteredReadings = energyReadings.filter(
-    (reading) =>
-      selectedClassroom === "all" ||
-      reading.classroomId === selectedClassroom
-  );
+  const classrooms = classroomQuery.data ?? [];
+  const filteredReadings = readingsQuery.data ?? [];
+  const latestByClassroom = new Map();
 
-  const availableReadings = filteredReadings.filter(
-    (reading) => reading.powerWatts !== null
-  );
+  for (const reading of filteredReadings) {
+    if (!latestByClassroom.has(reading.classroomId)) {
+      latestByClassroom.set(reading.classroomId, reading);
+    }
+  }
 
-  const totalPowerWatts = availableReadings.reduce(
-    (total, reading) => total + reading.powerWatts,
-    0
-  );
-
-  const totalEnergyKwh = filteredReadings.reduce(
-    (total, reading) => total + (reading.energyKwh ?? 0),
-    0
-  );
-
-  const chartData = filteredReadings.map((reading) => ({
-    classroomId: reading.classroomId,
-    powerWatts: reading.powerWatts,
-  }));
-
-  const knownFanStatuses = filteredReadings.filter(
-    (reading) => reading.fanStatus !== "unknown"
-  );
-
-  const knownLightStatuses = filteredReadings.filter(
-    (reading) => reading.lightStatus !== "unknown"
-  );
-
-  const fansOn = knownFanStatuses.filter(
-    (reading) => reading.fanStatus === "on"
-  ).length;
-
-  const lightsOn = knownLightStatuses.filter(
-    (reading) => reading.lightStatus === "on"
-  ).length;
+  const latestReadings = [...latestByClassroom.values()];
+  const totalPowerWatts = latestReadings.reduce((sum, reading) => sum + reading.powerWatts, 0);
+  const totalEnergyKwh = latestReadings.reduce((sum, reading) => sum + reading.energyKwh, 0);
+  const knownFanStatuses = latestReadings.filter((reading) => typeof reading.fanStatus === "boolean");
+  const knownLightStatuses = latestReadings.filter((reading) => typeof reading.lightStatus === "boolean");
+  const fansOn = knownFanStatuses.filter((reading) => reading.fanStatus).length;
+  const lightsOn = knownLightStatuses.filter((reading) => reading.lightStatus).length;
+  const hasReadings = latestReadings.length > 0;
 
   return (
     <main className="dashboard">
@@ -70,6 +59,10 @@ export default function EnergyMonitoring() {
 
         <span className="demo-badge">● SIMULATED DATA</span>
       </header>
+
+      {classroomQuery.error && <p role="alert">Could not load classrooms. {classroomQuery.error}</p>}
+      {readingsQuery.error && <p role="alert">Could not load energy readings. {readingsQuery.error}</p>}
+      {readingsQuery.loading && <p role="status">Loading energy readings…</p>}
 
       <section className="panel energy-filter-panel">
         <label htmlFor="classroom-filter">Select classroom</label>
@@ -96,20 +89,20 @@ export default function EnergyMonitoring() {
             <span>Reported Power</span>
             <Zap size={21} />
           </div>
-          <div className="stat-value">{totalPowerWatts} W</div>
+          <div className="stat-value">{hasReadings ? `${totalPowerWatts} W` : "—"}</div>
           <div className="stat-description">
-            Sum of available power readings
+            Latest saved power reading per classroom
           </div>
         </div>
 
         <div className="stat-card">
           <div className="stat-card-top">
-            <span>Recorded Energy</span>
+            <span>Meter Total</span>
             <Activity size={21} />
           </div>
-          <div className="stat-value">{totalEnergyKwh.toFixed(2)}</div>
+          <div className="stat-value">{hasReadings ? `${totalEnergyKwh.toFixed(2)} kWh` : "—"}</div>
           <div className="stat-description">
-            kWh across the supplied reading intervals
+            Latest cumulative meter readings
           </div>
         </div>
 
@@ -118,7 +111,7 @@ export default function EnergyMonitoring() {
             <span>Fans Reported On</span>
             <Fan size={21} />
           </div>
-          <div className="stat-value">{fansOn}</div>
+          <div className="stat-value">{hasReadings ? fansOn : "—"}</div>
           <div className="stat-description">
             Of {knownFanStatuses.length} known fan statuses
           </div>
@@ -129,7 +122,7 @@ export default function EnergyMonitoring() {
             <span>Lights Reported On</span>
             <Lightbulb size={21} />
           </div>
-          <div className="stat-value">{lightsOn}</div>
+          <div className="stat-value">{hasReadings ? lightsOn : "—"}</div>
           <div className="stat-description">
             Of {knownLightStatuses.length} known light statuses
           </div>
@@ -141,15 +134,16 @@ export default function EnergyMonitoring() {
           <div>
             <h2>Classroom Power Comparison</h2>
             <p className="muted">
-              Available power readings in watts
+              Latest saved power reading per classroom
             </p>
           </div>
           <Zap size={23} />
         </div>
 
         <div className="chart-container">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={chartData}>
+          {hasReadings ? (
+            <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={latestReadings}>
               <CartesianGrid strokeDasharray="3 3" />
               <XAxis dataKey="classroomId" />
               <YAxis />
@@ -161,7 +155,8 @@ export default function EnergyMonitoring() {
                 radius={[6, 6, 0, 0]}
               />
             </BarChart>
-          </ResponsiveContainer>
+            </ResponsiveContainer>
+          ) : readingsQuery.data && <p className="muted">No power readings available.</p>}
         </div>
       </section>
 
@@ -174,7 +169,7 @@ export default function EnergyMonitoring() {
             </p>
           </div>
           <span className="record-count">
-            {filteredReadings.length} records
+            {readingsQuery.data ? `${filteredReadings.length} records` : "—"}
           </span>
         </div>
 
@@ -184,7 +179,8 @@ export default function EnergyMonitoring() {
               <tr>
                 <th>Classroom ID</th>
                 <th>Power (W)</th>
-                <th>Energy (kWh)</th>
+                <th>Meter Total (kWh)</th>
+                <th>Recorded At</th>
                 <th>Fan</th>
                 <th>Light</th>
                 <th>Source</th>
@@ -192,44 +188,26 @@ export default function EnergyMonitoring() {
             </thead>
 
             <tbody>
-              {filteredReadings.map((reading, index) => (
-                <tr key={`${reading.classroomId}-${index}`}>
-                  <td>{reading.classroomId}</td>
-                  <td>{reading.powerWatts ?? "Unavailable"}</td>
-                  <td>{reading.energyKwh ?? "Unavailable"}</td>
-                  <td>
-                    <span
-                      className={`status-badge ${
-                        reading.fanStatus === "on"
-                          ? "occupied"
-                          : reading.fanStatus === "off"
-                            ? "empty"
-                            : "unknown"
-                      }`}
-                    >
-                      {reading.fanStatus}
-                    </span>
-                  </td>
-                  <td>
-                    <span
-                      className={`status-badge ${
-                        reading.lightStatus === "on"
-                          ? "occupied"
-                          : reading.lightStatus === "off"
-                            ? "empty"
-                            : "unknown"
-                      }`}
-                    >
-                      {reading.lightStatus}
-                    </span>
-                  </td>
-                  <td>{reading.dataSource}</td>
-                </tr>
-              ))}
+              {filteredReadings.map((reading) => {
+                const fan = equipmentStatus(reading.fanStatus);
+                const light = equipmentStatus(reading.lightStatus);
 
-              {filteredReadings.length === 0 && (
+                return (
+                  <tr key={reading.id}>
+                    <td>{reading.classroomId}</td>
+                    <td>{reading.powerWatts ?? "Unavailable"}</td>
+                    <td>{reading.energyKwh ?? "Unavailable"}</td>
+                    <td>{new Date(reading.recordedAt).toLocaleString("en-IN")}</td>
+                    <td><span className={`status-badge ${fan.style}`}>{fan.label}</span></td>
+                    <td><span className={`status-badge ${light.style}`}>{light.label}</span></td>
+                    <td>{reading.dataSource}</td>
+                  </tr>
+                );
+              })}
+
+              {readingsQuery.data && filteredReadings.length === 0 && (
                 <tr>
-                  <td colSpan={6}>No energy readings available.</td>
+                  <td colSpan={7}>No energy readings available.</td>
                 </tr>
               )}
             </tbody>
