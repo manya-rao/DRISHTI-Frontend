@@ -1,4 +1,4 @@
-
+import { useEffect, useState } from "react";
 import {
   Building2,
   Users,
@@ -16,21 +16,7 @@ import {
   Tooltip,
 } from "recharts";
 
-import {
-  classrooms,
-  occupancyLogs,
-  energyReadings,
-  alerts,
-} from "../data/mockData";
-
-const energyTrend = [
-  { time: "9 AM", energyKwh: 0.8 },
-  { time: "10 AM", energyKwh: 1.2 },
-  { time: "11 AM", energyKwh: 1.0 },
-  { time: "12 PM", energyKwh: 1.7 },
-  { time: "1 PM", energyKwh: 1.4 },
-  { time: "2 PM", energyKwh: 1.9 },
-];
+import { fetchJson, useApiQuery } from "../data/api";
 
 function StatCard({ title, value, icon: Icon, description }) {
   return (
@@ -46,25 +32,42 @@ function StatCard({ title, value, icon: Icon, description }) {
 }
 
 export default function Dashboard() {
-  const totalClassrooms = classrooms.length;
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
 
-  const occupiedClassrooms = occupancyLogs.filter(
-    (item) => item.occupancyStatus === "occupied"
-  ).length;
+  useEffect(() => {
+    const controller = new AbortController();
 
-  const emptyClassrooms = occupancyLogs.filter(
-    (item) => item.occupancyStatus === "empty"
-  ).length;
+    async function loadDashboard() {
+      try {
+        const [stats, classrooms, occupancyLogs] = await Promise.all([
+          fetchJson("/api/dashboard/stats", controller.signal),
+          fetchJson("/api/classrooms", controller.signal),
+          fetchJson("/api/occupancy", controller.signal),
+        ]);
 
-  const activeAlerts = alerts.filter(
-    (item) => item.alertStatus === "active"
-  ).length;
+        if (!controller.signal.aborted) setData({ stats, classrooms, occupancyLogs });
+      } catch (requestError) {
+        if (!controller.signal.aborted) {
+          setError(requestError.message);
+        }
+      }
+    }
 
-  const totalPowerWatts = energyReadings.reduce(
-    (total, item) => total + (item.powerWatts ?? 0),
-    0
-  );
+    loadDashboard();
+    return () => controller.abort();
+  }, []);
 
+  const trend = useApiQuery("/api/analytics/energy?groupBy=day");
+  const energyTrend = trend.data?.periods ?? [];
+
+  const classrooms = data?.classrooms ?? [];
+  const occupancyLogs = data?.occupancyLogs ?? [];
+  const totalClassrooms = data?.stats.totalClassrooms ?? "-";
+  const occupiedClassrooms = data?.stats.occupiedClassrooms ?? "-";
+  const emptyClassrooms = data?.stats.emptyClassrooms ?? "-";
+  const activeAlerts = data?.stats.activeAlerts ?? "-";
+  const totalPowerWatts = data?.stats.totalPowerWatts ?? null;
   const formatNumber = (value) =>
     new Intl.NumberFormat("en-IN").format(value);
 
@@ -83,6 +86,8 @@ export default function Dashboard() {
           ● SIMULATED DATA
         </span>
       </header>
+      {!data && !error && <p role="status">Loading dashboard data.</p>}
+      {error && <p role="alert">Could not load the dashboard. {error}</p>}
 
       <section className="stats-grid">
         <StatCard
@@ -120,33 +125,40 @@ export default function Dashboard() {
             <div>
               <h2>Energy Consumption</h2>
               <p className="muted">
-                Illustrative trend throughout the day
+                Daily consumption calculated from saved meter readings
               </p>
             </div>
             <Zap size={23} />
           </div>
 
-          <div className="chart-container">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={energyTrend}>
-                <CartesianGrid
-                  strokeDasharray="3 3"
-                  stroke="#e5e7eb"
-                />
-                <XAxis dataKey="time" />
-                <YAxis />
-                <Tooltip />
-                <Line
-                  type="monotone"
-                  dataKey="energyKwh"
-                  name="Energy (kWh)"
-                  stroke="#0f766e"
-                  strokeWidth={3}
-                  dot={{ r: 4 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          {trend.loading && <p role="status">Loading energy trend…</p>}
+          {trend.error && <p role="alert">Could not load energy trend. {trend.error}</p>}
+          {trend.data && energyTrend.length === 0 && (
+            <p className="muted">No measured energy intervals yet.</p>
+          )}
+          {energyTrend.length > 0 && (
+            <div className="chart-container">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={energyTrend}>
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke="#e5e7eb"
+                  />
+                  <XAxis dataKey="periodStart" />
+                  <YAxis />
+                  <Tooltip />
+                  <Line
+                    type="monotone"
+                    dataKey="energyKwh"
+                    name="Energy (kWh)"
+                    stroke="#0f766e"
+                    strokeWidth={3}
+                    dot={{ r: 4 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </div>
 
         <div className="panel power-panel">
@@ -154,15 +166,15 @@ export default function Dashboard() {
             <div>
               <h2>Current Power</h2>
               <p className="muted">
-                Sum of available sample readings
+                Sum of latest saved power readings
               </p>
             </div>
             <Zap size={23} />
           </div>
 
           <div className="power-value">
-            {formatNumber(totalPowerWatts)}
-            <span> W</span>
+            {totalPowerWatts === null ? "—" : formatNumber(totalPowerWatts)}
+            {totalPowerWatts !== null && <span> W</span>}
           </div>
 
           <p className="muted">
@@ -182,7 +194,7 @@ export default function Dashboard() {
           <div>
             <h2>Classroom Overview</h2>
             <p className="muted">
-              Latest sample occupancy observations
+              Latest saved occupancy observations
             </p>
           </div>
           <span className="record-count">
@@ -226,7 +238,7 @@ export default function Dashboard() {
                         {occupancyStatus}
                       </span>
                     </td>
-                    <td>{occupancy?.personCount ?? "—"}</td>
+                    <td>{occupancy?.personCount ?? "-"}</td>
                     <td>
                       {classroom.isActive ? "Active" : "Inactive"}
                     </td>
@@ -243,7 +255,7 @@ export default function Dashboard() {
           <span className="footer-dot" />
           DRISHTI monitoring interface
         </span>
-        <span>Demo mode · No live sensors connected</span>
+        <span>Demo mode · Simulated readings</span>
       </footer>
     </main>
   );
